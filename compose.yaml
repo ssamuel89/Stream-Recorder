@@ -1,0 +1,21 @@
+services:
+  twitch-recorder:
+    build:
+      context: .
+      args:
+        UID: ${UID:-1000}
+        GID: ${GID:-1000}
+    image: twitch-recorder:local
+    container_name: twitch-recorder
+    environment:
+      TWITCH_RECORDER_HOST: ${TWITCH_RECORDER_HOST:-0.0.0.0}
+      TWITCH_RECORDER_PORT: ${TWITCH_RECORDER_CONTAINER_PORT:-8765}
+      TWITCH_RECORDER_DATA_DIR: ${TWITCH_RECORDER_DATA_DIR:-/app/data}
+    ports:
+      - "${TWITCH_RECORDER_HOST_PORT:-8765}:${TWITCH_RECORDER_CONTAINER_PORT:-8765}"
+    volumes:
+      - ./:/app
+      - ./data:/app/data
+      - ./recordings:/app/recordings
+      - ./logs:/app/logs
+    restart: unless-stopped

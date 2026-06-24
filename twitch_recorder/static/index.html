@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Live Stream Recorder</title>
+    <link rel="stylesheet" href="/static/styles.css">
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <div>
+          <h1>Live Stream Recorder</h1>
+          <p id="serverTime" class="subtle"></p>
+        </div>
+        <div id="dependency" class="dependency"></div>
+      </header>
+
+      <main class="workspace">
+        <div class="primary-stack">
+          <section class="primary">
+            <div class="panel-heading">
+              <div>
+                <h2>Sources</h2>
+                <p class="subtle">Twitch channels and YouTube live URLs</p>
+              </div>
+            </div>
+
+            <form id="addSourceForm" class="source-form">
+              <label class="source-target">
+                <span>Source</span>
+                <input name="target" autocomplete="off" placeholder="preachlfw or https://www.youtube.com/@handle/live" required>
+              </label>
+              <label class="quality-field">
+                <span>Quality</span>
+                <input name="quality" value="best" autocomplete="off">
+              </label>
+              <button type="submit">Add Source</button>
+            </form>
+
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Source</th>
+                    <th>Status</th>
+                    <th>Quality</th>
+                    <th>Next</th>
+                    <th>Size</th>
+                    <th>Controls</th>
+                  </tr>
+                </thead>
+                <tbody id="sourcesBody"></tbody>
+              </table>
+            </div>
+          </section>
+
+          <section class="recordings-panel">
+            <div class="panel-heading compact">
+              <div>
+                <h2>Recordings</h2>
+                <p class="subtle">Recent local files</p>
+              </div>
+              <button id="cleanupRecordings" class="secondary" type="button">Clean Up</button>
+            </div>
+            <p id="recordingsCleanupMessage" class="feedback" aria-live="polite"></p>
+            <div id="recordingsList" class="recordings-list"></div>
+          </section>
+        </div>
+
+        <aside class="side">
+          <section class="settings-panel">
+            <div class="panel-heading compact">
+              <div>
+                <h2>Settings</h2>
+                <p class="subtle">Recorder and Streamlink options</p>
+              </div>
+            </div>
+            <form id="settingsForm">
+              <details open>
+                <summary>Paths</summary>
+                <div class="settings-grid">
+                  <label>
+                    <span>Streamlink</span>
+                    <input name="streamlink_path">
+                  </label>
+                  <label>
+                    <span>Recordings</span>
+                    <input name="recordings_dir">
+                  </label>
+                </div>
+              </details>
+
+              <details open>
+                <summary>Output</summary>
+                <div class="settings-grid two">
+                  <label>
+                    <span>Extension</span>
+                    <input name="recording_extension">
+                  </label>
+                  <label>
+                    <span>FFmpeg Format</span>
+                    <select name="streamlink_ffmpeg_fout">
+                      <option value="">Default</option>
+                      <option value="mpegts">MPEG-TS</option>
+                      <option value="matroska">Matroska</option>
+                      <option value="mp4">MP4</option>
+                    </select>
+                  </label>
+                </div>
+              </details>
+
+              <details>
+                <summary>Retries</summary>
+                <div class="settings-grid three">
+                  <label>
+                    <span>Probe Timeout</span>
+                    <input name="probe_timeout_seconds" type="number" min="10" max="180">
+                  </label>
+                  <label>
+                    <span>Retry Open</span>
+                    <input name="streamlink_retry_open" type="number" min="0" max="30">
+                  </label>
+                  <label>
+                    <span>Retry Streams</span>
+                    <input name="streamlink_retry_streams" type="number" min="0" max="120">
+                  </label>
+                  <label>
+                    <span>Retry Max</span>
+                    <input name="streamlink_retry_max" type="number" min="0" max="30">
+                  </label>
+                  <label>
+                    <span>Segment Attempts</span>
+                    <input name="streamlink_stream_segment_attempts" type="number" min="1" max="30">
+                  </label>
+                  <label>
+                    <span>Segment Timeout</span>
+                    <input name="streamlink_stream_segment_timeout_seconds" type="number" min="5" max="300">
+                  </label>
+                  <label>
+                    <span>Stream Timeout</span>
+                    <input name="streamlink_stream_timeout_seconds" type="number" min="30" max="1800">
+                  </label>
+                  <label>
+                    <span>Playlist Reloads</span>
+                    <input name="streamlink_hls_playlist_reload_attempts" type="number" min="1" max="120">
+                  </label>
+                </div>
+              </details>
+
+              <details>
+                <summary>Advanced</summary>
+                <div class="settings-grid">
+                  <label>
+                    <span>Extra Args</span>
+                    <textarea name="streamlink_extra_args" rows="4"></textarea>
+                  </label>
+                  <label class="toggle setting-toggle">
+                    <input name="streamlink_update_check_enabled" type="checkbox">
+                    Streamlink update checks
+                  </label>
+                  <label>
+                    <span>Update Check Hours</span>
+                    <input name="streamlink_update_check_interval_hours" type="number" min="1" max="168">
+                  </label>
+                </div>
+              </details>
+
+              <div class="form-actions">
+                <button id="checkStreamlinkUpdate" class="secondary" type="button">Check Streamlink</button>
+                <button type="submit">Save Settings</button>
+              </div>
+            </form>
+          </section>
+        </aside>
+      </main>
+    </div>
+
+    <template id="emptySourcesTemplate">
+      <tr>
+        <td colspan="6" class="empty">No sources added.</td>
+      </tr>
+    </template>
+
+    <script src="/static/app.js"></script>
+  </body>
+</html>
