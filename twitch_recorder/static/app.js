@@ -7,6 +7,8 @@ const serverTime = document.querySelector("#serverTime");
 const checkStreamlinkUpdate = document.querySelector("#checkStreamlinkUpdate");
 const cleanupRecordings = document.querySelector("#cleanupRecordings");
 const recordingsCleanupMessage = document.querySelector("#recordingsCleanupMessage");
+const twitchAuthStatus = document.querySelector("#twitchAuthStatus");
+const networkProxyStatus = document.querySelector("#networkProxyStatus");
 
 let currentSettings = null;
 
@@ -40,15 +42,17 @@ function statusClass(status) {
   return "";
 }
 
-function renderDependency(info, update) {
+function renderDependency(info, update, install) {
   const state = info.available ? "Ready" : "Missing";
   const updateText = update
     ? `${escapeHtml(update.message)}${update.next_check_at ? `<br>Next check: ${escapeHtml(update.next_check_at)}` : ""}`
     : "";
+  const installText = install ? escapeHtml(install.message) : "";
   dependencyEl.innerHTML = `
     <strong>${state}</strong>
     <span>${escapeHtml(info.message)}</span>
     <span>${escapeHtml(info.version || info.executable)} | ads: ${escapeHtml(info.ad_filtering_mode)}</span>
+    ${installText ? `<div class="update-status ${escapeHtml(install.status)}">${installText}</div>` : ""}
     ${updateText ? `<div class="update-status ${escapeHtml(update.status)}">${updateText}</div>` : ""}
   `;
 }
@@ -72,10 +76,42 @@ function renderSettings(settings) {
     settings.streamlink_hls_playlist_reload_attempts;
   settingsForm.streamlink_extra_args.value = (settings.streamlink_extra_args || []).join("\n");
   settingsForm.streamlink_update_check_enabled.checked = settings.streamlink_update_check_enabled;
+  settingsForm.streamlink_auto_install_enabled.checked = settings.streamlink_auto_install_enabled;
+  settingsForm.streamlink_proxy_enabled.checked = settings.streamlink_proxy_enabled;
+  settingsForm.streamlink_proxy_apply_to.value = settings.streamlink_proxy_apply_to || "twitch";
+  settingsForm.streamlink_proxy_url.value = settings.streamlink_proxy_url || "";
   settingsForm.streamlink_update_check_interval_hours.value = Math.max(
     1,
     Math.round(settings.streamlink_update_check_interval_seconds / 3600)
   );
+  settingsForm.twitch_auth_token_env.value = settings.twitch_auth_token_env || "";
+  settingsForm.twitch_auth_token_file.value = settings.twitch_auth_token_file || "";
+}
+
+function renderNetworkProxy(proxy) {
+  if (!proxy) {
+    networkProxyStatus.innerHTML = "";
+    return;
+  }
+  const state = proxy.enabled ? (proxy.configured ? "Enabled" : "Issue") : "Disabled";
+  const level = proxy.enabled ? (proxy.configured ? "recording" : "error") : "disabled";
+  networkProxyStatus.innerHTML = `
+    <span class="badge ${level}">${escapeHtml(state)}</span>
+    <span>${escapeHtml(proxy.message || "")}</span>
+  `;
+}
+
+function renderTwitchAuth(auth) {
+  if (!auth) {
+    twitchAuthStatus.innerHTML = "";
+    return;
+  }
+  const state = auth.configured ? "Configured" : auth.error ? "Issue" : "Not configured";
+  const level = auth.configured ? "recording" : auth.error ? "error" : "disabled";
+  twitchAuthStatus.innerHTML = `
+    <span class="badge ${level}">${escapeHtml(state)}</span>
+    <span>${escapeHtml(auth.message || "")}</span>
+  `;
 }
 
 function providerLabel(source) {
@@ -179,8 +215,10 @@ function escapeHtml(value) {
 async function refresh() {
   const status = await api("/api/status");
   serverTime.textContent = status.server_time;
-  renderDependency(status.dependency, status.streamlink_update);
+  renderDependency(status.dependency, status.streamlink_update, status.streamlink_install);
   renderSettings(status.settings);
+  renderNetworkProxy(status.network_proxy);
+  renderTwitchAuth(status.twitch_auth);
   renderSources(status.sources || status.channels || []);
   renderRecordings(status.recordings);
 }
@@ -203,33 +241,43 @@ addSourceForm.addEventListener("submit", async (event) => {
 settingsForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   const form = new FormData(settingsForm);
+  const proxyUrl = String(form.get("streamlink_proxy_url") || "").trim();
+  const payload = {
+    streamlink_path: form.get("streamlink_path"),
+    recordings_dir: form.get("recordings_dir"),
+    recording_extension: form.get("recording_extension"),
+    streamlink_ffmpeg_fout: form.get("streamlink_ffmpeg_fout"),
+    probe_timeout_seconds: Number(form.get("probe_timeout_seconds")),
+    streamlink_retry_open: Number(form.get("streamlink_retry_open")),
+    streamlink_retry_streams: Number(form.get("streamlink_retry_streams")),
+    streamlink_retry_max: Number(form.get("streamlink_retry_max")),
+    streamlink_stream_segment_attempts: Number(form.get("streamlink_stream_segment_attempts")),
+    streamlink_stream_segment_timeout_seconds: Number(
+      form.get("streamlink_stream_segment_timeout_seconds")
+    ),
+    streamlink_stream_timeout_seconds: Number(form.get("streamlink_stream_timeout_seconds")),
+    streamlink_hls_playlist_reload_attempts: Number(
+      form.get("streamlink_hls_playlist_reload_attempts")
+    ),
+    streamlink_extra_args: String(form.get("streamlink_extra_args") || "")
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean),
+    streamlink_proxy_enabled: settingsForm.streamlink_proxy_enabled.checked,
+    streamlink_proxy_apply_to: form.get("streamlink_proxy_apply_to"),
+    twitch_auth_token_env: form.get("twitch_auth_token_env"),
+    twitch_auth_token_file: form.get("twitch_auth_token_file"),
+    streamlink_update_check_enabled: settingsForm.streamlink_update_check_enabled.checked,
+    streamlink_auto_install_enabled: settingsForm.streamlink_auto_install_enabled.checked,
+    streamlink_update_check_interval_seconds:
+      Number(form.get("streamlink_update_check_interval_hours")) * 3600,
+  };
+  if (!proxyUrl.includes("****")) {
+    payload.streamlink_proxy_url = proxyUrl;
+  }
   await api("/api/settings", {
     method: "PATCH",
-    body: JSON.stringify({
-      streamlink_path: form.get("streamlink_path"),
-      recordings_dir: form.get("recordings_dir"),
-      recording_extension: form.get("recording_extension"),
-      streamlink_ffmpeg_fout: form.get("streamlink_ffmpeg_fout"),
-      probe_timeout_seconds: Number(form.get("probe_timeout_seconds")),
-      streamlink_retry_open: Number(form.get("streamlink_retry_open")),
-      streamlink_retry_streams: Number(form.get("streamlink_retry_streams")),
-      streamlink_retry_max: Number(form.get("streamlink_retry_max")),
-      streamlink_stream_segment_attempts: Number(form.get("streamlink_stream_segment_attempts")),
-      streamlink_stream_segment_timeout_seconds: Number(
-        form.get("streamlink_stream_segment_timeout_seconds")
-      ),
-      streamlink_stream_timeout_seconds: Number(form.get("streamlink_stream_timeout_seconds")),
-      streamlink_hls_playlist_reload_attempts: Number(
-        form.get("streamlink_hls_playlist_reload_attempts")
-      ),
-      streamlink_extra_args: String(form.get("streamlink_extra_args") || "")
-        .split("\n")
-        .map((line) => line.trim())
-        .filter(Boolean),
-      streamlink_update_check_enabled: settingsForm.streamlink_update_check_enabled.checked,
-      streamlink_update_check_interval_seconds:
-        Number(form.get("streamlink_update_check_interval_hours")) * 3600,
-    }),
+    body: JSON.stringify(payload),
   });
   currentSettings = null;
   await refresh();

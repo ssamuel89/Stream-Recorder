@@ -149,6 +149,43 @@
               </details>
 
               <details>
+                <summary>Network</summary>
+                <div class="settings-grid">
+                  <div id="networkProxyStatus" class="auth-status"></div>
+                  <label class="toggle setting-toggle">
+                    <input name="streamlink_proxy_enabled" type="checkbox">
+                    Use Streamlink proxy
+                  </label>
+                  <label>
+                    <span>Apply To</span>
+                    <select name="streamlink_proxy_apply_to">
+                      <option value="twitch">Twitch only</option>
+                      <option value="all">All sources</option>
+                    </select>
+                  </label>
+                  <label>
+                    <span>Proxy URL</span>
+                    <input name="streamlink_proxy_url" placeholder="socks5h://user:pass@pl.example-vpn.net:1080">
+                  </label>
+                </div>
+              </details>
+
+              <details>
+                <summary>Twitch Auth</summary>
+                <div class="settings-grid">
+                  <div id="twitchAuthStatus" class="auth-status"></div>
+                  <label>
+                    <span>Token Env Var</span>
+                    <input name="twitch_auth_token_env" placeholder="TWITCH_RECORDER_TWITCH_OAUTH_TOKEN">
+                  </label>
+                  <label>
+                    <span>Token File</span>
+                    <input name="twitch_auth_token_file" placeholder="/run/secrets/twitch_oauth_token">
+                  </label>
+                </div>
+              </details>
+
+              <details>
                 <summary>Advanced</summary>
                 <div class="settings-grid">
                   <label>
@@ -158,6 +195,10 @@
                   <label class="toggle setting-toggle">
                     <input name="streamlink_update_check_enabled" type="checkbox">
                     Streamlink update checks
+                  </label>
+                  <label class="toggle setting-toggle">
+                    <input name="streamlink_auto_install_enabled" type="checkbox">
+                    Auto-install missing Streamlink
                   </label>
                   <label>
                     <span>Update Check Hours</span>

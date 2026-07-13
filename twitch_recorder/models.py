@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 import hashlib
+import os
 import re
 from typing import Any
 from urllib.parse import parse_qs, urlparse
@@ -13,6 +14,10 @@ YOUTUBE_VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{3,128}$")
 YOUTUBE_HANDLE_RE = re.compile(r"^@[A-Za-z0-9._-]{3,128}$")
 YOUTUBE_CHANNEL_ID_RE = re.compile(r"^[A-Za-z0-9_-]{3,128}$")
 SUPPORTED_PROVIDERS = {"twitch", "youtube"}
+SUPPORTED_PROXY_SCHEMES = {"http", "https", "socks4", "socks4a", "socks5", "socks5h"}
+SUPPORTED_PROXY_SCOPES = {"twitch", "all"}
+DEFAULT_TWITCH_TOKEN_ENV = "TWITCH_RECORDER_TWITCH_OAUTH_TOKEN"
+ENV_VAR_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
 def utc_now_iso() -> str:
@@ -138,6 +143,65 @@ def clamp_int(value: Any, default: int, minimum: int, maximum: int) -> int:
     return max(minimum, min(maximum, number))
 
 
+def normalize_env_var_name(value: Any, default: str = "") -> str:
+    raw = str(value or "").strip()
+    if not raw:
+        return default
+    return raw if ENV_VAR_RE.match(raw) else ""
+
+
+def normalize_bool(value: Any, default: bool = False) -> bool:
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return default
+    raw = str(value).strip().lower()
+    if raw in {"1", "true", "yes", "on"}:
+        return True
+    if raw in {"0", "false", "no", "off"}:
+        return False
+    return default
+
+
+def normalize_proxy_scope(value: Any) -> str:
+    raw = str(value or "twitch").strip().lower()
+    return raw if raw in SUPPORTED_PROXY_SCOPES else "twitch"
+
+
+def normalize_proxy_url(value: Any) -> str:
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+
+    parsed = urlparse(raw)
+    if parsed.scheme.lower() not in SUPPORTED_PROXY_SCHEMES or not parsed.netloc or not parsed.hostname:
+        raise ValueError("Proxy URL must include a supported scheme and host.")
+    try:
+        parsed.port
+    except ValueError as exc:
+        raise ValueError("Proxy URL port is invalid.") from exc
+    return raw
+
+
+def redact_url_credentials(value: str) -> str:
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+
+    parsed = urlparse(raw)
+    if not parsed.username and parsed.password is None:
+        return raw
+
+    host = parsed.hostname or ""
+    if parsed.port:
+        host = f"{host}:{parsed.port}"
+    userinfo = parsed.username or ""
+    if parsed.password is not None:
+        userinfo = f"{userinfo}:****"
+    netloc = f"{userinfo}@{host}" if userinfo else host
+    return parsed._replace(netloc=netloc).geturl()
+
+
 @dataclass
 class SourceConfig:
     provider: str
@@ -211,6 +275,12 @@ class AppSettings:
     streamlink_update_check_enabled: bool = True
     streamlink_update_check_interval_seconds: int = 86400
     streamlink_update_check_url: str = "https://pypi.org/pypi/streamlink/json"
+    streamlink_auto_install_enabled: bool = True
+    streamlink_proxy_enabled: bool = False
+    streamlink_proxy_url: str = ""
+    streamlink_proxy_apply_to: str = "twitch"
+    twitch_auth_token_env: str = DEFAULT_TWITCH_TOKEN_ENV
+    twitch_auth_token_file: str = ""
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "AppSettings":
@@ -220,6 +290,36 @@ class AppSettings:
             extra_args = [item.strip() for item in extra_args.splitlines() if item.strip()]
         if not isinstance(extra_args, list):
             extra_args = []
+        default_token_env = normalize_env_var_name(
+            os.environ.get("TWITCH_RECORDER_TWITCH_OAUTH_TOKEN_ENV"),
+            DEFAULT_TWITCH_TOKEN_ENV,
+        )
+        if "twitch_auth_token_env" in data:
+            token_env = normalize_env_var_name(data.get("twitch_auth_token_env"))
+        else:
+            token_env = default_token_env
+
+        if "twitch_auth_token_file" in data:
+            token_file = str(data.get("twitch_auth_token_file") or "").strip()
+        else:
+            token_file = str(os.environ.get("TWITCH_RECORDER_TWITCH_OAUTH_TOKEN_FILE") or "").strip()
+        proxy_url = normalize_proxy_url(
+            data.get("streamlink_proxy_url", os.environ.get("TWITCH_RECORDER_STREAMLINK_PROXY_URL", ""))
+        )
+        proxy_enabled_default = bool(proxy_url)
+        proxy_enabled = normalize_bool(
+            data.get(
+                "streamlink_proxy_enabled",
+                os.environ.get("TWITCH_RECORDER_STREAMLINK_PROXY_ENABLED"),
+            ),
+            proxy_enabled_default,
+        )
+        proxy_apply_to = normalize_proxy_scope(
+            data.get(
+                "streamlink_proxy_apply_to",
+                os.environ.get("TWITCH_RECORDER_STREAMLINK_PROXY_APPLY_TO", "twitch"),
+            )
+        )
 
         return cls(
             recordings_dir=str(data.get("recordings_dir") or "recordings").strip() or "recordings",
@@ -271,10 +371,19 @@ class AppSettings:
                 or "https://pypi.org/pypi/streamlink/json"
             ).strip()
             or "https://pypi.org/pypi/streamlink/json",
+            streamlink_auto_install_enabled=bool(data.get("streamlink_auto_install_enabled", True)),
+            streamlink_proxy_enabled=proxy_enabled,
+            streamlink_proxy_url=proxy_url,
+            streamlink_proxy_apply_to=proxy_apply_to,
+            twitch_auth_token_env=token_env,
+            twitch_auth_token_file=token_file,
         )
 
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+    def to_dict(self, *, redact_secrets: bool = False) -> dict[str, Any]:
+        data = asdict(self)
+        if redact_secrets:
+            data["streamlink_proxy_url"] = redact_url_credentials(self.streamlink_proxy_url)
+        return data
 
 
 def default_state() -> dict[str, Any]:

@@ -7,7 +7,9 @@ from twitch_recorder.models import (
     ChannelConfig,
     SourceConfig,
     normalize_channel,
+    normalize_proxy_url,
     normalize_youtube_url,
+    redact_url_credentials,
 )
 
 
@@ -36,6 +38,10 @@ class ModelsTest(unittest.TestCase):
         settings = AppSettings.from_dict({"streamlink_update_check_interval_seconds": 10})
         self.assertEqual(settings.streamlink_update_check_interval_seconds, 3600)
 
+    def test_settings_enable_streamlink_auto_install_by_default(self) -> None:
+        settings = AppSettings.from_dict({})
+        self.assertTrue(settings.streamlink_auto_install_enabled)
+
     def test_settings_normalizes_streamlink_options(self) -> None:
         settings = AppSettings.from_dict(
             {
@@ -51,6 +57,45 @@ class ModelsTest(unittest.TestCase):
         self.assertEqual(
             settings.streamlink_extra_args,
             ["--http-header X-Test=1", "--stream-sorting-excludes 480p"],
+        )
+
+    def test_settings_normalizes_twitch_auth_pointers(self) -> None:
+        settings = AppSettings.from_dict(
+            {
+                "twitch_auth_token_env": "BAD-NAME",
+                "twitch_auth_token_file": " secrets/twitch-token ",
+            }
+        )
+        self.assertEqual(settings.twitch_auth_token_env, "")
+        self.assertEqual(settings.twitch_auth_token_file, "secrets/twitch-token")
+
+    def test_settings_normalizes_proxy_options(self) -> None:
+        settings = AppSettings.from_dict(
+            {
+                "streamlink_proxy_enabled": "true",
+                "streamlink_proxy_apply_to": "all",
+                "streamlink_proxy_url": "socks5h://user:pass@proxy.example:1080",
+            }
+        )
+
+        self.assertTrue(settings.streamlink_proxy_enabled)
+        self.assertEqual(settings.streamlink_proxy_apply_to, "all")
+        self.assertEqual(settings.streamlink_proxy_url, "socks5h://user:pass@proxy.example:1080")
+        self.assertEqual(
+            settings.to_dict(redact_secrets=True)["streamlink_proxy_url"],
+            "socks5h://user:****@proxy.example:1080",
+        )
+
+    def test_proxy_url_validation_rejects_unsupported_schemes(self) -> None:
+        self.assertEqual(normalize_proxy_url("http://proxy.example:8080"), "http://proxy.example:8080")
+        with self.assertRaises(ValueError):
+            normalize_proxy_url("ftp://proxy.example")
+
+    def test_redact_url_credentials_preserves_safe_proxy_url(self) -> None:
+        self.assertEqual(redact_url_credentials("socks5h://proxy.example:1080"), "socks5h://proxy.example:1080")
+        self.assertEqual(
+            redact_url_credentials("socks5h://user:secret@proxy.example:1080"),
+            "socks5h://user:****@proxy.example:1080",
         )
 
     def test_youtube_url_validation_accepts_supported_live_inputs(self) -> None:

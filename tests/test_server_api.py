@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 from urllib.request import Request, urlopen
 
 from twitch_recorder.manager import RecorderManager
@@ -57,6 +59,32 @@ class ServerApiTest(unittest.TestCase):
             self.assertEqual(response["deleted_files"], 0)
             self.assertEqual(response["errors"], 0)
 
+    def test_status_reports_twitch_auth_without_token_value(self) -> None:
+        with patch.dict(os.environ, {"TWITCH_RECORDER_TWITCH_OAUTH_TOKEN": "secret-token"}):
+            with self._server() as base_url:
+                response = self._get_json(base_url, "/api/status")
+
+        self.assertTrue(response["twitch_auth"]["configured"])
+        self.assertEqual(response["twitch_auth"]["source"], "environment")
+        self.assertNotIn("secret-token", json.dumps(response))
+
+    def test_status_redacts_proxy_credentials(self) -> None:
+        with self._server() as base_url:
+            self._json(
+                base_url,
+                "/api/settings",
+                "PATCH",
+                {
+                    "streamlink_proxy_enabled": True,
+                    "streamlink_proxy_url": "socks5h://user:secret@proxy.example:1080",
+                },
+            )
+            response = self._get_json(base_url, "/api/status")
+
+        payload = json.dumps(response)
+        self.assertIn("socks5h://user:****@proxy.example:1080", payload)
+        self.assertNotIn("secret@proxy", payload)
+
     def _server(self) -> "_ServerContext":
         return _ServerContext()
 
@@ -68,6 +96,10 @@ class ServerApiTest(unittest.TestCase):
             method=method,
         )
         with urlopen(request, timeout=5) as response:
+            return json.loads(response.read().decode("utf-8"))
+
+    def _get_json(self, base_url: str, path: str) -> dict[str, object]:
+        with urlopen(f"{base_url}{path}", timeout=5) as response:
             return json.loads(response.read().decode("utf-8"))
 
 

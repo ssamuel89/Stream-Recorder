@@ -1,0 +1,46 @@
+services:
+  vpn:
+    image: qmcgaw/gluetun:latest
+    container_name: twitch-recorder-vpn
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    environment:
+      VPN_SERVICE_PROVIDER: ${VPN_SERVICE_PROVIDER:-custom}
+      VPN_TYPE: ${VPN_TYPE:-wireguard}
+      WIREGUARD_PRIVATE_KEY: ${WIREGUARD_PRIVATE_KEY:-}
+      WIREGUARD_ADDRESSES: ${WIREGUARD_ADDRESSES:-}
+      SERVER_COUNTRIES: ${SERVER_COUNTRIES:-Poland}
+      TZ: ${TZ:-Europe/London}
+    ports:
+      - "${TWITCH_RECORDER_HOST_PORT:-8765}:${TWITCH_RECORDER_CONTAINER_PORT:-8765}"
+    restart: unless-stopped
+
+  twitch-recorder:
+    build:
+      context: .
+      args:
+        UID: ${UID:-1000}
+        GID: ${GID:-1000}
+    image: twitch-recorder:local
+    container_name: twitch-recorder
+    network_mode: "service:vpn"
+    depends_on:
+      - vpn
+    environment:
+      TWITCH_RECORDER_HOST: ${TWITCH_RECORDER_HOST:-0.0.0.0}
+      TWITCH_RECORDER_PORT: ${TWITCH_RECORDER_CONTAINER_PORT:-8765}
+      TWITCH_RECORDER_DATA_DIR: ${TWITCH_RECORDER_DATA_DIR:-/app/data}
+      TWITCH_RECORDER_STREAMLINK_PROXY_ENABLED: ${TWITCH_RECORDER_STREAMLINK_PROXY_ENABLED:-}
+      TWITCH_RECORDER_STREAMLINK_PROXY_URL: ${TWITCH_RECORDER_STREAMLINK_PROXY_URL:-}
+      TWITCH_RECORDER_STREAMLINK_PROXY_APPLY_TO: ${TWITCH_RECORDER_STREAMLINK_PROXY_APPLY_TO:-twitch}
+      TWITCH_RECORDER_TWITCH_OAUTH_TOKEN_ENV: ${TWITCH_RECORDER_TWITCH_OAUTH_TOKEN_ENV:-TWITCH_RECORDER_TWITCH_OAUTH_TOKEN}
+      TWITCH_RECORDER_TWITCH_OAUTH_TOKEN: ${TWITCH_RECORDER_TWITCH_OAUTH_TOKEN:-}
+      TWITCH_RECORDER_TWITCH_OAUTH_TOKEN_FILE: ${TWITCH_RECORDER_TWITCH_OAUTH_TOKEN_FILE:-}
+    volumes:
+      - ./:/app
+      - ./data:/app/data
+      - ./recordings:/app/recordings
+      - ./logs:/app/logs
+    restart: unless-stopped

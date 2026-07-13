@@ -118,7 +118,7 @@ class RecorderHandler(BaseHTTPRequestHandler):
         try:
             if path == "/api/settings":
                 settings = self.server.manager.store.update_settings(self._read_json())
-                self._json(settings.to_dict())
+                self._json(settings.to_dict(redact_secrets=True))
                 return
             if path.startswith("/api/sources/"):
                 source_id = self._source_from_path(path, "/api/sources/")

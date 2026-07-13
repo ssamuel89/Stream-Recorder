@@ -13,7 +13,7 @@ from uuid import uuid4
 
 from .models import AppSettings, SourceConfig, safe_source_path, utc_now_iso
 from .store import AppStore
-from .streamlink_client import StreamlinkClient, StreamlinkUpdateResult
+from .streamlink_client import DependencyInfo, StreamlinkClient, StreamlinkInstallResult, StreamlinkUpdateResult
 
 
 @dataclass
@@ -98,6 +98,28 @@ class StreamlinkUpdateState:
         return f"{max(0, int(remaining))}s"
 
 
+@dataclass
+class StreamlinkInstallState:
+    status: str = "pending"
+    message: str = "Waiting to verify Streamlink."
+    version: str | None = None
+    checked_at: str | None = None
+    error: str | None = None
+    checking: bool = False
+    attempted: bool = False
+
+    def public(self) -> dict[str, Any]:
+        return {
+            "status": self.status,
+            "message": self.message,
+            "version": self.version,
+            "checked_at": self.checked_at,
+            "error": self.error,
+            "checking": self.checking,
+            "attempted": self.attempted,
+        }
+
+
 class RecorderManager:
     def __init__(self, store: AppStore, client: StreamlinkClient | None = None) -> None:
         self.store = store
@@ -105,6 +127,7 @@ class RecorderManager:
         self._lock = threading.RLock()
         self._states: dict[str, RuntimeState] = {}
         self._streamlink_update = StreamlinkUpdateState()
+        self._streamlink_install = StreamlinkInstallState()
         self._running = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -128,18 +151,24 @@ class RecorderManager:
         sources = self.store.list_sources()
         settings = self.store.get_settings()
         dependency = self.client.dependency_info(settings)
+        network_proxy = self.client.proxy_info(settings)
+        twitch_auth = self.client.twitch_auth_info(settings)
         with self._lock:
             runtime = {name: state.public() for name, state in self._states.items()}
             streamlink_update = self._streamlink_update.public()
+            streamlink_install = self._streamlink_install.public()
 
         rows = []
         for source in sources:
             rows.append({**source.to_dict(), "runtime": runtime.get(source.source_id)})
 
         return {
-            "settings": settings.to_dict(),
+            "settings": settings.to_dict(redact_secrets=True),
             "dependency": dependency.__dict__,
+            "network_proxy": network_proxy.__dict__,
+            "twitch_auth": twitch_auth.__dict__,
             "streamlink_update": streamlink_update,
+            "streamlink_install": streamlink_install,
             "sources": rows,
             "channels": rows,
             "recordings": self.store.recent_recordings(),
@@ -184,10 +213,15 @@ class RecorderManager:
             exits: list[tuple[str, int | None, list[str], int, str | None]] = []
             to_stop: list[tuple[str, str]] = []
             update_due = False
+            install_due = False
+            dependency = self.client.dependency_info(settings)
 
             with self._lock:
                 for removed in set(self._states) - set(sources):
                     self._states.pop(removed, None)
+
+                install_due = self._prepare_streamlink_auto_install(settings, dependency)
+                install_blocked = install_due or self._streamlink_install.status == "installing"
 
                 for source in sources.values():
                     state = self._states.setdefault(source.source_id, RuntimeState(channel=source.source_id))
@@ -223,13 +257,21 @@ class RecorderManager:
                         state.is_live = False
                         continue
 
+                    if install_blocked:
+                        state.status = "retrying"
+                        state.message = "Waiting for Streamlink to install."
+                        state.is_live = False
+                        state.next_check_at = now + 5
+                        continue
+
                     if not state.checking and now >= state.next_check_at:
                         state.checking = True
                         state.status = "checking"
                         state.message = "Checking live source."
                         due.append(source)
 
-                update_due = self._prepare_streamlink_update_check(settings, now)
+                if not install_blocked:
+                    update_due = self._prepare_streamlink_update_check(settings, now)
 
             for source_id, reason in to_stop:
                 self._terminate_state(source_id, reason)
@@ -251,6 +293,14 @@ class RecorderManager:
                     target=self._run_streamlink_update_check,
                     args=(settings,),
                     name="streamlink-update-check",
+                    daemon=True,
+                ).start()
+
+            if install_due:
+                threading.Thread(
+                    target=self._run_streamlink_auto_install,
+                    args=(settings,),
+                    name="streamlink-auto-install",
                     daemon=True,
                 ).start()
 
@@ -455,6 +505,55 @@ class RecorderManager:
         update.message = "Checking for Streamlink updates."
         update.error = None
         return True
+
+    def _prepare_streamlink_auto_install(
+        self,
+        settings: AppSettings,
+        dependency: DependencyInfo,
+    ) -> bool:
+        install = self._streamlink_install
+        if not settings.streamlink_auto_install_enabled:
+            install.status = "disabled"
+            install.message = "Automatic Streamlink install is disabled."
+            install.checking = False
+            return False
+
+        if dependency.available and dependency.version:
+            if not install.checking and install.status != "installed":
+                install.status = "current"
+                install.message = f"Streamlink is installed ({dependency.version})."
+                install.version = dependency.version
+                install.error = None
+            return False
+
+        if install.checking or install.attempted:
+            return False
+
+        install.checking = True
+        install.attempted = True
+        install.status = "installing"
+        install.message = "Streamlink is missing; installing latest Streamlink with pip."
+        install.error = None
+        return True
+
+    def _run_streamlink_auto_install(self, settings: AppSettings) -> None:
+        result = self.client.install_latest_streamlink(settings)
+        self._apply_streamlink_install_result(result)
+
+    def _apply_streamlink_install_result(self, result: StreamlinkInstallResult) -> None:
+        with self._lock:
+            install = self._streamlink_install
+            install.checking = False
+            install.version = result.version
+            install.checked_at = utc_now_iso()
+            install.message = result.message
+            install.error = result.error
+            if result.error:
+                install.status = "error"
+            elif result.installed:
+                install.status = "installed"
+            else:
+                install.status = "current"
 
     def _run_streamlink_update_check(self, settings: AppSettings) -> None:
         result = self.client.check_for_update(settings)

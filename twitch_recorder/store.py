@@ -75,6 +75,9 @@ class AppStore:
 
     def update_settings(self, changes: dict[str, Any]) -> AppSettings:
         with self._lock:
+            changes = dict(changes)
+            if "****" in str(changes.get("streamlink_proxy_url", "")):
+                changes.pop("streamlink_proxy_url", None)
             current = self.get_settings().to_dict()
             current.update(changes)
             settings = AppSettings.from_dict(current)

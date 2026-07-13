@@ -145,6 +145,15 @@ h2 {
   font-weight: 700;
 }
 
+.update-status.installing {
+  color: var(--amber);
+}
+
+.update-status.installed,
+.update-status.current {
+  color: var(--green);
+}
+
 .update-status.error {
   color: var(--red);
 }
@@ -418,6 +427,18 @@ details[open] summary {
 .setting-toggle {
   justify-content: flex-start;
   color: var(--text);
+}
+
+.auth-status {
+  display: grid;
+  gap: 6px;
+  align-items: start;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.auth-status .badge {
+  width: max-content;
 }
 
 .feedback {

@@ -8,12 +8,13 @@ import re
 import shutil
 import subprocess
 import sys
+import sysconfig
 import time
 from typing import Sequence
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from .models import AppSettings, SourceConfig, normalize_channel, utc_now_iso
+from .models import AppSettings, SourceConfig, normalize_channel, redact_url_credentials, utc_now_iso
 
 
 OFFLINE_MARKERS = (
@@ -77,6 +78,39 @@ class StreamlinkUpdateResult:
     error: str | None = None
 
 
+@dataclass
+class StreamlinkInstallResult:
+    installed: bool
+    version: str | None
+    message: str
+    error: str | None = None
+    output_tail: str = ""
+
+
+@dataclass
+class TwitchAuthInfo:
+    configured: bool
+    source: str
+    label: str
+    message: str
+    error: str | None = None
+
+
+@dataclass
+class ProxyInfo:
+    enabled: bool
+    configured: bool
+    apply_to: str
+    redacted_url: str
+    message: str
+
+
+@dataclass
+class _TwitchAuthResolution:
+    token: str | None
+    info: TwitchAuthInfo
+
+
 class StreamlinkClient:
     def __init__(self) -> None:
         self._help_cache: dict[str, tuple[float, str]] = {}
@@ -132,7 +166,8 @@ class StreamlinkClient:
             "1",
             "--stream-timeout",
             "45",
-            *self._provider_args(source_config, executable),
+            *self._proxy_args(source_config, settings),
+            *self._provider_args(source_config, executable, settings),
             *settings.streamlink_extra_args,
             self.source_url(source_config),
             quality,
@@ -219,7 +254,8 @@ class StreamlinkClient:
             "--output",
             str(output_path),
             *self._ffmpeg_fout_args(settings),
-            *self._provider_args(source_config, executable),
+            *self._proxy_args(source_config, settings),
+            *self._provider_args(source_config, executable, settings),
             *settings.streamlink_extra_args,
             self.source_url(source_config),
             quality,
@@ -298,6 +334,101 @@ class StreamlinkClient:
             message=message,
         )
 
+    def install_latest_streamlink(self, settings: AppSettings) -> StreamlinkInstallResult:
+        before = self.dependency_info(settings)
+        if before.available and before.version:
+            return StreamlinkInstallResult(
+                installed=False,
+                version=before.version,
+                message=f"Streamlink is already installed ({before.version}).",
+            )
+
+        command = [
+            sys.executable,
+            "-m",
+            "pip",
+            "install",
+            "--disable-pip-version-check",
+            "--upgrade",
+            "streamlink",
+        ]
+        try:
+            completed = subprocess.run(
+                command,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=600,
+                **self._subprocess_flags(),
+            )
+        except OSError as exc:
+            return StreamlinkInstallResult(
+                installed=False,
+                version=None,
+                message=f"Could not run pip to install Streamlink: {exc}",
+                error=str(exc),
+            )
+        except subprocess.TimeoutExpired as exc:
+            output = f"{exc.stdout or ''}\n{exc.stderr or ''}".strip()
+            return StreamlinkInstallResult(
+                installed=False,
+                version=None,
+                message="Timed out while installing Streamlink.",
+                error="Streamlink install timed out.",
+                output_tail=self._tail(output),
+            )
+
+        output = f"{completed.stdout}\n{completed.stderr}".strip()
+        self._help_cache.clear()
+        self._version_cache.clear()
+        after = self.dependency_info(settings)
+        if completed.returncode == 0 and after.available and after.version:
+            return StreamlinkInstallResult(
+                installed=True,
+                version=after.version,
+                message=f"Installed Streamlink ({after.version}).",
+                output_tail=self._tail(output),
+            )
+
+        error = self._tail(output) or after.message
+        return StreamlinkInstallResult(
+            installed=False,
+            version=after.version,
+            message="Streamlink install completed but Streamlink still could not be verified.",
+            error=error,
+            output_tail=self._tail(output),
+        )
+
+    def twitch_auth_info(self, settings: AppSettings) -> TwitchAuthInfo:
+        return self._resolve_twitch_auth(settings).info
+
+    def proxy_info(self, settings: AppSettings) -> ProxyInfo:
+        if not settings.streamlink_proxy_enabled:
+            return ProxyInfo(
+                enabled=False,
+                configured=bool(settings.streamlink_proxy_url),
+                apply_to=settings.streamlink_proxy_apply_to,
+                redacted_url=redact_url_credentials(settings.streamlink_proxy_url),
+                message="Streamlink proxy routing is disabled.",
+            )
+        if not settings.streamlink_proxy_url:
+            return ProxyInfo(
+                enabled=True,
+                configured=False,
+                apply_to=settings.streamlink_proxy_apply_to,
+                redacted_url="",
+                message="Streamlink proxy routing is enabled but no proxy URL is configured.",
+            )
+        scope = "Twitch sources" if settings.streamlink_proxy_apply_to == "twitch" else "all sources"
+        return ProxyInfo(
+            enabled=True,
+            configured=True,
+            apply_to=settings.streamlink_proxy_apply_to,
+            redacted_url=redact_url_credentials(settings.streamlink_proxy_url),
+            message=f"Routing {scope} through {redact_url_credentials(settings.streamlink_proxy_url)}.",
+        )
+
     def supports_legacy_disable_ads(self, executable: str) -> bool:
         help_text = self._help(executable)
         return "--twitch-disable-ads" in help_text
@@ -337,10 +468,21 @@ class StreamlinkClient:
             return source
         return SourceConfig.from_dict({"provider": "twitch", "target": source})
 
-    def _provider_args(self, source: SourceConfig, executable: str) -> list[str]:
+    def _provider_args(self, source: SourceConfig, executable: str, settings: AppSettings) -> list[str]:
         if source.provider == "twitch":
-            return self._legacy_ad_args(executable)
+            return [
+                *self._legacy_ad_args(executable),
+                *self._twitch_auth_args(settings),
+            ]
         return []
+
+    @staticmethod
+    def _proxy_args(source: SourceConfig, settings: AppSettings) -> list[str]:
+        if not settings.streamlink_proxy_enabled or not settings.streamlink_proxy_url:
+            return []
+        if settings.streamlink_proxy_apply_to == "twitch" and source.provider != "twitch":
+            return []
+        return ["--http-proxy", settings.streamlink_proxy_url]
 
     @staticmethod
     def _ffmpeg_fout_args(settings: AppSettings) -> list[str]:
@@ -353,6 +495,91 @@ class StreamlinkClient:
             return ["--twitch-disable-ads"]
         return []
 
+    def _twitch_auth_args(self, settings: AppSettings) -> list[str]:
+        auth = self._resolve_twitch_auth(settings)
+        if not auth.token:
+            return []
+        return ["--twitch-api-header", self._twitch_authorization_header(auth.token)]
+
+    def _resolve_twitch_auth(self, settings: AppSettings) -> _TwitchAuthResolution:
+        env_name = settings.twitch_auth_token_env.strip()
+        if env_name:
+            token = os.environ.get(env_name, "").strip()
+            if token:
+                return _TwitchAuthResolution(
+                    token=token,
+                    info=TwitchAuthInfo(
+                        configured=True,
+                        source="environment",
+                        label=env_name,
+                        message=f"Twitch auth token loaded from environment variable {env_name}.",
+                    ),
+                )
+
+        token_file = settings.twitch_auth_token_file.strip()
+        if token_file:
+            path = Path(token_file).expanduser()
+            if not path.is_absolute():
+                path = Path.cwd() / path
+            try:
+                token = path.read_text(encoding="utf-8").strip()
+            except OSError as exc:
+                return _TwitchAuthResolution(
+                    token=None,
+                    info=TwitchAuthInfo(
+                        configured=False,
+                        source="file",
+                        label=str(path),
+                        message="Twitch auth token file could not be read.",
+                        error=str(exc),
+                    ),
+                )
+            if token:
+                return _TwitchAuthResolution(
+                    token=token,
+                    info=TwitchAuthInfo(
+                        configured=True,
+                        source="file",
+                        label=str(path),
+                        message="Twitch auth token loaded from file.",
+                    ),
+                )
+            return _TwitchAuthResolution(
+                token=None,
+                info=TwitchAuthInfo(
+                    configured=False,
+                    source="file",
+                    label=str(path),
+                    message="Twitch auth token file is empty.",
+                    error="Token file is empty.",
+                ),
+            )
+
+        message = "Twitch auth is not configured."
+        if env_name:
+            message = f"Twitch auth is not configured; environment variable {env_name} is not set."
+        return _TwitchAuthResolution(
+            token=None,
+            info=TwitchAuthInfo(
+                configured=False,
+                source="none",
+                label=env_name,
+                message=message,
+            ),
+        )
+
+    @staticmethod
+    def _twitch_authorization_header(token: str) -> str:
+        raw = token.strip()
+        lower = raw.lower()
+        if lower.startswith("authorization="):
+            return raw
+        if lower.startswith(("oauth ", "bearer ")):
+            return f"Authorization={raw}"
+        if lower.startswith("oauth:"):
+            raw = raw.split(":", 1)[1].strip()
+        return f"Authorization=OAuth {raw}"
+
     def _resolve_executable(self, executable: str) -> str | None:
         if os.path.isabs(executable) and Path(executable).exists():
             return executable
@@ -361,10 +588,36 @@ class StreamlinkClient:
             return resolved
 
         suffix = ".exe" if os.name == "nt" else ""
-        sibling = Path(sys.executable).with_name(f"{executable}{suffix}")
-        if sibling.exists():
-            return str(sibling)
+        executable_name = Path(executable).name
+        if suffix and not executable_name.lower().endswith(suffix):
+            executable_name = f"{executable_name}{suffix}"
+
+        for directory in self._python_script_dirs():
+            candidate = directory / executable_name
+            if candidate.exists():
+                return str(candidate)
         return None
+
+    @staticmethod
+    def _python_script_dirs() -> list[Path]:
+        directories = [Path(sys.executable).parent]
+        schemes = ["nt_user", "posix_user"] if os.name == "nt" else ["posix_user", "nt_user"]
+        for scheme in [None, *schemes]:
+            try:
+                raw = sysconfig.get_path("scripts", scheme=scheme) if scheme else sysconfig.get_path("scripts")
+            except (KeyError, AttributeError):
+                continue
+            if raw:
+                directories.append(Path(raw))
+
+        unique: list[Path] = []
+        seen: set[str] = set()
+        for directory in directories:
+            key = str(directory)
+            if key not in seen:
+                seen.add(key)
+                unique.append(directory)
+        return unique
 
     def _version(self, executable: str) -> tuple[str | None, str | None]:
         now = time.monotonic()
@@ -440,6 +693,13 @@ class StreamlinkClient:
         if not value:
             return []
         return [int(part) for part in re.findall(r"\d+", value)]
+
+    @staticmethod
+    def _tail(value: str, limit: int = 1200) -> str:
+        text = value.strip()
+        if len(text) <= limit:
+            return text
+        return text[-limit:]
 
     @staticmethod
     def _subprocess_flags() -> dict[str, int]:
